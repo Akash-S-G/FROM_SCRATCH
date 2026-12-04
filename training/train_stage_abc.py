@@ -198,6 +198,12 @@ def _forward_with_optional_ckpt(
     return out
 
 
+def _resolve_device(device: str) -> str:
+    if device == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return device
+
+
 def train_resumable(
     cfg: ModelConfig,
     train_shards: list[Path],
@@ -211,11 +217,16 @@ def train_resumable(
     amp_dtype: str = "none",
     grad_checkpoint: bool = False,
     ctx_dropout_prob: float = 0.25,
+    init_checkpoint: Path | None = None,
     resume_path: Path | None = None,
-    device: str = "cpu",
+    device: str = "auto",
 ) -> dict[str, Any]:
+    device = _resolve_device(device)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     model = CompilerAwareCodeModel(cfg).to(device)
+    if init_checkpoint is not None and init_checkpoint.exists():
+        ickpt = torch.load(init_checkpoint, map_location=device, weights_only=False)
+        model.load_state_dict(ickpt["model_state"])
 
     if stage in ("A", "B"):
         for name, p in model.named_parameters():
@@ -250,6 +261,10 @@ def train_resumable(
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == "fp16" and device.startswith("cuda")))
 
     history: list[dict[str, Any]] = []
+    log_path = checkpoint_dir / "train_log.jsonl"
+    best_val: float | None = None
+    best_ckpt: str | None = None
+
     for step in range(start_step, total_steps):
         cur_lr = _cosine_lr(step, total_steps, warmup_steps, lr)
         for pg in optimizer.param_groups:
@@ -318,26 +333,47 @@ def train_resumable(
             for idx, blk in enumerate(model.blocks)
             if blk.cross_attn is not None
         }
-        history.append(
-            {
-                "step": step,
-                "stage": stage,
-                "lr": round(cur_lr, 6),
-                "train_loss": round(step_loss, 4),
-                "val_L_LM": val_lm,
-                "abs_gamma": gammas,
-            }
-        )
+        row = {
+            "step": step,
+            "stage": stage,
+            "device": device,
+            "lr": round(cur_lr, 6),
+            "train_loss": round(step_loss, 4),
+            "val_L_LM": val_lm,
+            "abs_gamma": gammas,
+        }
+        history.append(row)
+        with log_path.open("a", encoding="utf-8") as lfh:
+            lfh.write(json.dumps(row) + "\n")
+        print(f"[Stage {stage} | step {step + 1}/{total_steps} | {device}] lr={row['lr']} train_loss={row['train_loss']} val_L_LM={val_lm} |gamma|={gammas}", flush=True)
 
+        ckpt_payload = {
+            "step": step,
+            "stage": stage,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+        }
         ckpt_file = checkpoint_dir / f"stage_{stage}_step_{step:04d}.pt"
-        torch.save(
-            {
-                "step": step,
-                "stage": stage,
-                "model_state": model.state_dict(),
-                "optimizer_state": optimizer.state_dict(),
-            },
-            ckpt_file,
+        torch.save(ckpt_payload, ckpt_file)
+        latest_file = checkpoint_dir / "latest.pt"
+        torch.save(ckpt_payload, latest_file)
+        if val_lm is not None and (best_val is None or val_lm < best_val):
+            best_val = val_lm
+            best_ckpt = str(ckpt_file)
+        (checkpoint_dir / "checkpoint_manifest.json").write_text(
+            json.dumps(
+                {
+                    "stage": stage,
+                    "last_step": step,
+                    "latest_checkpoint": str(latest_file),
+                    "last_step_checkpoint": str(ckpt_file),
+                    "best_val_L_LM": best_val,
+                    "best_checkpoint": best_ckpt,
+                    "log_file": str(log_path),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
         )
 
     return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stage_{stage}_step_{total_steps - 1:04d}.pt")}
@@ -352,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none")
     parser.add_argument("--grad-checkpoint", action="store_true")
     parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--init-checkpoint", default=None)
     parser.add_argument("--resume", default=None)
     args = parser.parse_args(argv)
 
@@ -368,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         grad_accum_steps=args.grad_accum,
         amp_dtype=args.amp,
         grad_checkpoint=args.grad_checkpoint,
+        init_checkpoint=Path(args.init_checkpoint) if args.init_checkpoint else None,
         resume_path=Path(args.resume) if args.resume else None,
     )
     print(json.dumps(res, indent=2))

@@ -97,6 +97,12 @@ def load_dpo_pairs(
     return {"chosen_in": c_inp, "chosen_tgt": c_tgt, "rejected_in": r_inp, "rejected_tgt": r_tgt}
 
 
+def _resolve_device(device: str) -> str:
+    if device == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return device
+
+
 def train_dpo(
     cfg: ModelConfig,
     batch: dict[str, torch.Tensor],
@@ -109,8 +115,9 @@ def train_dpo(
     grad_checkpoint: bool = False,
     init_checkpoint: Path | None = None,
     resume_path: Path | None = None,
-    device: str = "cpu",
+    device: str = "auto",
 ) -> dict[str, Any]:
+    device = _resolve_device(device)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     model = CompilerAwareCodeModel(cfg).to(device)
     if init_checkpoint is not None and init_checkpoint.exists():
@@ -141,6 +148,7 @@ def train_dpo(
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == "fp16" and device.startswith("cuda")))
 
     history: list[dict[str, Any]] = []
+    log_path = checkpoint_dir / "train_log.jsonl"
     for step in range(start_step, steps):
         model.train()
         optimizer.zero_grad()
@@ -168,23 +176,31 @@ def train_dpo(
             total_loss.backward()
             optimizer.step()
 
-        history.append(
-            {
-                "step": step,
-                "dpo_loss": round(float(dpo_loss.item()), 4),
-                "chosen_reward": round(float(chosen_reward.mean().item()), 4),
-                "rejected_reward": round(float(rejected_reward.mean().item()), 4),
-                "reward_margin": round(float(reward_margin.mean().item()), 4),
-            }
-        )
+        row = {
+            "step": step,
+            "device": device,
+            "dpo_loss": round(float(dpo_loss.item()), 4),
+            "chosen_reward": round(float(chosen_reward.mean().item()), 4),
+            "rejected_reward": round(float(rejected_reward.mean().item()), 4),
+            "reward_margin": round(float(reward_margin.mean().item()), 4),
+        }
+        history.append(row)
+        with log_path.open("a", encoding="utf-8") as lfh:
+            lfh.write(json.dumps(row) + "\n")
+        print(f"[Stage D DPO | step {step + 1}/{steps} | {device}] dpo_loss={row['dpo_loss']} margin={row['reward_margin']}", flush=True)
 
-        torch.save(
-            {
-                "step": step,
-                "model_state": model.state_dict(),
-                "optimizer_state": optimizer.state_dict(),
-            },
-            checkpoint_dir / f"dpo_step_{step:04d}.pt",
+        payload = {
+            "step": step,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+        }
+        ckpt_file = checkpoint_dir / f"dpo_step_{step:04d}.pt"
+        torch.save(payload, ckpt_file)
+        latest_file = checkpoint_dir / "latest.pt"
+        torch.save(payload, latest_file)
+        (checkpoint_dir / "checkpoint_manifest.json").write_text(
+            json.dumps({"last_step": step, "latest_checkpoint": str(latest_file), "last_step_checkpoint": str(ckpt_file), "log_file": str(log_path)}, indent=2),
+            encoding="utf-8",
         )
 
     return {"history": history, "last_checkpoint": str(checkpoint_dir / f"dpo_step_{steps - 1:04d}.pt")}

@@ -30,6 +30,12 @@ def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float, m
     return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
 
 
+def _resolve_device(device: str) -> str:
+    if device == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return device
+
+
 def train_streaming(
     cfg: ModelConfig,
     dataset: StreamingCppDataset,
@@ -42,8 +48,9 @@ def train_streaming(
     amp_dtype: str = "none",
     save_every: int = 10,
     resume_path: Path | None = None,
-    device: str = "cpu",
+    device: str = "auto",
 ) -> dict[str, Any]:
+    device = _resolve_device(device)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     model = CompilerAwareCodeModel(cfg).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.01)
@@ -62,6 +69,7 @@ def train_streaming(
     torch_dtype = torch.bfloat16 if amp_dtype == "bf16" else torch.float16
 
     history: list[dict[str, Any]] = []
+    log_path = checkpoint_dir / "train_log.jsonl"
     for step in range(start_step, max_steps):
         cur_lr = _cosine_lr(step, max_steps, warmup_steps, lr)
         for pg in optimizer.param_groups:
@@ -96,16 +104,25 @@ def train_streaming(
             total_loss += float(loss.item())
 
         optimizer.step()
-        history.append({"step": step, "lr": round(cur_lr, 6), "loss": round(total_loss, 4), "sources": sorted(set(sources_seen))})
+        row = {"step": step, "device": device, "lr": round(cur_lr, 6), "loss": round(total_loss, 4), "sources": sorted(set(sources_seen))}
+        history.append(row)
+        with log_path.open("a", encoding="utf-8") as lfh:
+            lfh.write(json.dumps(row) + "\n")
+        print(f"[Stream | step {step + 1}/{max_steps} | {device}] lr={row['lr']} loss={row['loss']} sources={row['sources']}", flush=True)
 
         if (step + 1) % save_every == 0 or step == max_steps - 1:
-            torch.save(
-                {
-                    "step": step,
-                    "model_state": model.state_dict(),
-                    "optimizer_state": optimizer.state_dict(),
-                },
-                checkpoint_dir / f"stream_step_{step:05d}.pt",
+            payload = {
+                "step": step,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+            }
+            ckpt_file = checkpoint_dir / f"stream_step_{step:05d}.pt"
+            torch.save(payload, ckpt_file)
+            latest_file = checkpoint_dir / "latest.pt"
+            torch.save(payload, latest_file)
+            (checkpoint_dir / "checkpoint_manifest.json").write_text(
+                json.dumps({"last_step": step, "latest_checkpoint": str(latest_file), "last_step_checkpoint": str(ckpt_file), "log_file": str(log_path)}, indent=2),
+                encoding="utf-8",
             )
 
     return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stream_step_{max_steps - 1:05d}.pt")}
