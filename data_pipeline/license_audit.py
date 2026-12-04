@@ -11,6 +11,7 @@ PERMISSIVE_LICENSES = frozenset(
         "BSD-2-Clause",
         "BSD-3-Clause",
         "BSL-1.0",
+        "Zlib",
         "ISC",
         "Unlicense",
         "0BSD",

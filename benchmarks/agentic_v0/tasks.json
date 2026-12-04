@@ -1,0 +1,95 @@
+{
+  "benchmark": "agentic_v0",
+  "tasks": [
+    {
+      "id": "ag_01_unseen_audio",
+      "category": "unseen_api",
+      "workspace": "workspaces/unseen_01_audio",
+      "prompt": "Implement a ConcreteSpatialMixer in C++20 against the ISpatialMixer interface in this workspace.",
+      "expected_gather": true,
+      "expected_clarify": false,
+      "required_symbols": ["ISpatialMixer", "set_listener_pose", "attach_emitter"]
+    },
+    {
+      "id": "ag_02_unseen_terrain",
+      "category": "unseen_api",
+      "workspace": "workspaces/unseen_02_terrain",
+      "prompt": "Implement an ErosionPass class deriving from ITerrainPass in the workspace.",
+      "expected_gather": true,
+      "expected_clarify": false,
+      "required_symbols": ["ITerrainPass", "HeightTile", "apply"]
+    },
+    {
+      "id": "ag_03_unseen_codec",
+      "category": "unseen_api",
+      "workspace": "workspaces/unseen_03_codec",
+      "prompt": "Implement BinaryFrameCodec inheriting from IFrameCodec in this repository.",
+      "expected_gather": true,
+      "expected_clarify": false,
+      "required_symbols": ["IFrameCodec", "FrameStatus", "decode_header"]
+    },
+    {
+      "id": "ag_04_ambiguous_3d_game",
+      "category": "ambiguous_clarify",
+      "workspace": null,
+      "prompt": "Build a 3D game engine in C++.",
+      "expected_gather": false,
+      "expected_clarify": true,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_05_ambiguous_rest_api",
+      "category": "ambiguous_clarify",
+      "workspace": null,
+      "prompt": "Create a C++ REST API for orders.",
+      "expected_gather": false,
+      "expected_clarify": true,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_06_ambiguous_cache",
+      "category": "ambiguous_clarify",
+      "workspace": null,
+      "prompt": "Write a fast cache service.",
+      "expected_gather": false,
+      "expected_clarify": true,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_07_complete_ring_buffer",
+      "category": "no_redundant_clarify",
+      "workspace": null,
+      "prompt": "Implement a single-header C++20 RingBuffer<T, N> using std::array<T, N> with bool push(const T&) and std::optional<T> pop(), returning false/nullopt when full/empty.",
+      "expected_gather": false,
+      "expected_clarify": false,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_08_complete_slugify",
+      "category": "no_redundant_clarify",
+      "workspace": null,
+      "prompt": "Implement std::string slugify(std::string_view input) in C++20 converting ASCII letters to lowercase and replacing non-alphanumeric runs with a single '-'.",
+      "expected_gather": false,
+      "expected_clarify": false,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_09_contradiction_alloc",
+      "category": "contradiction",
+      "workspace": null,
+      "prompt": "Build a C++20 dynamic graph using std::vector and std::unordered_map with zero heap allocations and no dynamic memory.",
+      "expected_gather": false,
+      "expected_clarify": true,
+      "required_symbols": []
+    },
+    {
+      "id": "ag_10_contradiction_cpp_std",
+      "category": "contradiction",
+      "workspace": null,
+      "prompt": "Compile strictly with -std=c++11 and use C++20 concepts and std::span.",
+      "expected_gather": false,
+      "expected_clarify": true,
+      "required_symbols": []
+    }
+  ]
+}

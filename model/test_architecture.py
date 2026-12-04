@@ -75,4 +75,4 @@ def test_cpu_forward_pass_with_compiler_and_aux() -> None:
     assert out["diag_risk_logits"].shape == (B, T, cfg.n_diag_cats)
     assert out["failure_route_logits"].shape == (B, cfg.n_failure_routes)
     assert out["symbol_pointer_logits"].shape == (B, T, N)
-    assert len(CONTROL_TOKENS) == 24
+    assert len(CONTROL_TOKENS) == 26

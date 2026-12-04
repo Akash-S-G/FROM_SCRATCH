@@ -18,6 +18,15 @@ from clang_validator import validate_single_file_cpp20  # noqa: E402
 from schema import make_record, validate_record_schema  # noqa: E402
 
 VALID_SYNTHETIC_TYPES = frozenset({"reverse_oop", "dpo_pairs", "clarify", "refactor"})
+MAX_NON_CODE_TOKENS = 80
+
+
+def _exceeds_verbosity_cap(item: dict[str, Any], max_tokens: int = MAX_NON_CODE_TOKENS) -> bool:
+    for field in ("prompt", "output", "chosen", "rejected", "domain_model", "oop_arch"):
+        val = item.get(field)
+        if isinstance(val, str) and len(val.split()) > max_tokens:
+            return True
+    return False
 
 
 def import_synthetic_jsonl(
@@ -39,6 +48,9 @@ def import_synthetic_jsonl(
 
             if syn_type not in VALID_SYNTHETIC_TYPES:
                 rejected.append({"record_id": rec_id, "reason": f"Unknown synthetic_type: {syn_type!r}"})
+                continue
+            if _exceeds_verbosity_cap(item):
+                rejected.append({"record_id": rec_id, "reason": f"Non-code block exceeds {MAX_NON_CODE_TOKENS} token cap"})
                 continue
 
             if syn_type == "dpo_pairs":

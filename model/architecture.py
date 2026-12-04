@@ -36,6 +36,8 @@ CONTROL_TOKENS: tuple[str, ...] = (
     "<|code|>",
     "<|compiler_ckpt|>",
     "<|verify|>",
+    "<|gather|>",
+    "<|retrieve|>",
     "<|repair_route|>",
     "<|clarify|>",
     "<|RESOLVED|>",

@@ -1,0 +1,178 @@
+{
+  "compact": true,
+  "total_repos": 14,
+  "train_repos": 12,
+  "val_repos": 2,
+  "train_records": 35,
+  "val_records": 8,
+  "train_tokens": 1164808,
+  "val_tokens": 271452,
+  "train_bytes": 607155,
+  "val_bytes": 154904,
+  "gather_train_tokens": 787591,
+  "gather_val_tokens": 214011,
+  "gather_bytes": 252852,
+  "vocab_size": 49152,
+  "tokenizer_path": "tokenizer/cpp20_bpe.json",
+  "train_shards": [
+    "data/shards/train_shard_000.pt.zst",
+    "data/shards/train_shard_001.pt.zst",
+    "data/shards/train_shard_002.pt.zst"
+  ],
+  "val_shards": [
+    "data/shards/val_shard_000.pt.zst"
+  ],
+  "gather_train_shards": [
+    "data/shards/gather_train_shard_000.pt.zst",
+    "data/shards/gather_train_shard_001.pt.zst",
+    "data/shards/gather_train_shard_002.pt.zst",
+    "data/shards/gather_train_shard_003.pt.zst"
+  ],
+  "gather_val_shards": [
+    "data/shards/gather_val_shard_000.pt.zst"
+  ],
+  "repos": [
+    {
+      "name": "cpp-httplib",
+      "url": "https://github.com/yhirose/cpp-httplib.git",
+      "commit_sha": "4e6226d7afa686f1d132741cdfc2d618ff287201",
+      "license": "MIT",
+      "domain": "web_rest",
+      "excluded_paths": [],
+      "split": "val",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "Crow",
+      "url": "https://github.com/CrowCpp/Crow.git",
+      "commit_sha": "889e63399bd7872be76bf87c368126124974e748",
+      "license": "BSD-3-Clause",
+      "domain": "web_rest",
+      "excluded_paths": [],
+      "split": "val",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "drogon-examples",
+      "url": "https://github.com/drogonframework/drogon-examples.git",
+      "commit_sha": "d954536de35f233a32964931efacdb52cd6ce07d",
+      "license": "MIT",
+      "domain": "web_rest",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "json",
+      "url": "https://github.com/nlohmann/json.git",
+      "commit_sha": "322063822f66533bb81ef8e938fd07e5f6394917",
+      "license": "MIT",
+      "domain": "serialization",
+      "excluded_paths": [
+        "tests/thirdparty/imapdl"
+      ],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "CLI11",
+      "url": "https://github.com/CLIUtils/CLI11.git",
+      "commit_sha": "e0081476ab5ce61a4efc2d8e7f3196a9cb3f137f",
+      "license": "BSD-3-Clause",
+      "domain": "cli_desktop",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "taskflow",
+      "url": "https://github.com/taskflow/taskflow.git",
+      "commit_sha": "9d9cea031a7f4c8ec97179668c34ee47378e5a99",
+      "license": "MIT",
+      "domain": "concurrency",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "Catch2",
+      "url": "https://github.com/catchorg/Catch2.git",
+      "commit_sha": "35d98071b9871d8be82c136e7e4f223be5261ffc",
+      "license": "BSL-1.0",
+      "domain": "testing",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "entt",
+      "url": "https://github.com/skypjack/entt.git",
+      "commit_sha": "1dcd7aab6548786f7672ff578639188bd2f0d837",
+      "license": "MIT",
+      "domain": "3d_games_ecs",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "fmt",
+      "url": "https://github.com/fmtlib/fmt.git",
+      "commit_sha": "a776fe21f70c8aaa13ef1e1092f0d9602f53f653",
+      "license": "MIT",
+      "domain": "cli_desktop",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "spdlog",
+      "url": "https://github.com/gabime/spdlog.git",
+      "commit_sha": "71ab85cdcde1de4c4ab824305ec8cbde8f30c483",
+      "license": "MIT",
+      "domain": "cli_desktop",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "concurrentqueue",
+      "url": "https://github.com/cameron314/concurrentqueue.git",
+      "commit_sha": "f8ea55c7e889fe9ba009eee166283ea24a531001",
+      "license": "BSD-2-Clause",
+      "domain": "concurrency",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "sqlite_orm",
+      "url": "https://github.com/fnc12/sqlite_orm.git",
+      "commit_sha": "69917bd09a84970881d755828d60d8edf79728c6",
+      "license": "BSD-3-Clause",
+      "domain": "databases",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "magic_enum",
+      "url": "https://github.com/Neargye/magic_enum.git",
+      "commit_sha": "b63639f3c717a20b4cd0a948fdf7c81a7a7df1bc",
+      "license": "MIT",
+      "domain": "cli_desktop",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    },
+    {
+      "name": "imguiwrap",
+      "url": "https://github.com/kfsone/imguiwrap.git",
+      "commit_sha": "265f13b822de0a6326b5c0d91876bd8187075d65",
+      "license": "Apache-2.0",
+      "domain": "3d_games_ecs",
+      "excluded_paths": [],
+      "split": "train",
+      "retrieval_date": "2026-12-04T17:11:21Z"
+    }
+  ]
+}

@@ -32,6 +32,8 @@ BASE_CONTROL_TOKENS: tuple[str, ...] = (
     "<|code|>",
     "<|compiler_ckpt|>",
     "<|verify|>",
+    "<|gather|>",
+    "<|retrieve|>",
     "<|repair_route|>",
     "<|clarify|>",
     "<|RESOLVED|>",
@@ -108,6 +110,56 @@ def collect_repo_texts(root_dirs: list[Path]) -> list[str]:
     return texts
 
 
+def stream_corpus_texts(
+    local_dirs: list[Path],
+    fineweb_limit: int = 50000,
+    starcoder_limit: int = 20000,
+) -> Iterable[str]:
+    """Stream texts from local repos + HuggingFaceFW/fineweb-edu + bigcode/starcoderdata with zero disk bloat."""
+    import os
+
+    for txt in collect_repo_texts(local_dirs):
+        yield txt
+
+    try:
+        from datasets import load_dataset  # type: ignore
+    except ImportError:
+        return
+
+    try:
+        fw = load_dataset("HuggingFaceFW/fineweb-edu", name="sample-10BT", split="train", streaming=True)
+        count = 0
+        for row in fw:
+            if float(row.get("score", 0.0)) < 3.0:
+                continue
+            yield row["text"]
+            count += 1
+            if count >= fineweb_limit:
+                break
+    except Exception:
+        pass
+
+    hf_token = os.environ.get("HF_TOKEN")
+    if hf_token:
+        for subset in ("cpp", "cmake"):
+            try:
+                sc = load_dataset(
+                    "bigcode/starcoderdata",
+                    data_dir=subset,
+                    split="train",
+                    streaming=True,
+                    token=hf_token,
+                )
+                count = 0
+                for row in sc:
+                    yield row.get("content", "")
+                    count += 1
+                    if count >= starcoder_limit:
+                        break
+            except Exception:
+                continue
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Train custom C++20 BPE tokenizer")
     parser.add_argument(
@@ -116,12 +168,20 @@ def main(argv: list[str] | None = None) -> int:
         default=["benchmarks/seed_v0/tasks"],
         help="Directory to scan for C++20/CMake training files",
     )
+    parser.add_argument("--stream-corpus", action="store_true", help="Stream fineweb-edu + starcoderdata into BPE trainer")
+    parser.add_argument("--fineweb-limit", type=int, default=50000)
+    parser.add_argument("--starcoder-limit", type=int, default=20000)
     parser.add_argument("--vocab-size", type=int, default=49152)
     parser.add_argument("--min-frequency", type=int, default=2)
     parser.add_argument("-o", "--output", default="tokenizer/cpp20_bpe.json")
     args = parser.parse_args(argv)
 
-    texts = collect_repo_texts([Path(d) for d in args.corpus_dir])
+    dirs = [Path(d) for d in args.corpus_dir]
+    texts = (
+        stream_corpus_texts(dirs, fineweb_limit=args.fineweb_limit, starcoder_limit=args.starcoder_limit)
+        if args.stream_corpus
+        else collect_repo_texts(dirs)
+    )
     tok = train_cpp20_bpe_tokenizer(
         texts=texts,
         vocab_size=args.vocab_size,

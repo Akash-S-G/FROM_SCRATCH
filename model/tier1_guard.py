@@ -75,6 +75,8 @@ class Tier1CompilerGuard:
             "<|plan|>",
             "<|task|>",
             "<|constraints|>",
+            "<|gather|>",
+            "<|retrieve|>",
         ):
             self.in_code_phase = False
             self.current_ident_prefix = ""

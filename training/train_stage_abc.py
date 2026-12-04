@@ -29,7 +29,8 @@ sys.path.insert(0, str(ROOT / "model"))
 sys.path.insert(0, str(ROOT / "data_pipeline"))
 
 from architecture import CompilerAwareCodeModel, ModelConfig  # noqa: E402
-from graph_to_tensor import PROJECT_OOP_SLOTS, collate_graph_batch  # noqa: E402
+from graph_to_tensor import N_MAX_NODES, PROJECT_OOP_SLOTS, collate_graph_batch  # noqa: E402
+from shard_io import load_zst_pt  # noqa: E402
 
 
 def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float = 1e-5) -> float:
@@ -43,39 +44,86 @@ def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float, m
 def load_shard_batch(shard_paths: list[Path], d_model: int, max_seq_len: int = 128) -> dict[str, Any]:
     records: list[dict[str, Any]] = []
     for sp in shard_paths:
-        records.extend(torch.load(sp, map_location="cpu", weights_only=False))
+        records.extend(load_zst_pt(sp))
     if not records:
         raise ValueError("No records found in shards")
 
     B = len(records)
-    seqs = [r["token_ids"][: max_seq_len + 1] for r in records]
+    seqs = [
+        (r["token_ids"].tolist() if isinstance(r["token_ids"], torch.Tensor) else r["token_ids"])[: max_seq_len + 1]
+        for r in records
+    ]
     max_t = max(2, max(len(s) for s in seqs) - 1)
     input_ids = torch.zeros((B, max_t), dtype=torch.long)
     target_ids = torch.full((B, max_t), -100, dtype=torch.long)
 
-    ckpts = []
-    proj_graphs = []
+    is_compact = "node_kinds" in records[0] and isinstance(records[0]["node_kinds"], torch.Tensor)
     type_targets = []
     ast_targets = []
     diag_targets = []
     ptr_targets = []
 
-    for i, r in enumerate(records):
-        s = seqs[i]
-        t = len(s) - 1
-        if t > 0:
-            input_ids[i, :t] = torch.tensor(s[:-1], dtype=torch.long)
-            target_ids[i, :t] = torch.tensor(s[1:], dtype=torch.long)
-        ckpt = r["checkpoints"][0] if r.get("checkpoints") else {"local_tu_graph_t": {}, "aux_labels_t": {}}
-        ckpts.append(ckpt["local_tu_graph_t"])
-        proj_graphs.append(r.get("project_oop_graph"))
-        aux = ckpt.get("aux_labels_t", {})
-        type_targets.append(aux.get("type_category_id", 0))
-        ast_targets.append(aux.get("ast_role_id", 0))
-        diag_targets.append(aux.get("diag_risk_id", 0))
-        ptr_targets.append(min(PROJECT_OOP_SLOTS + aux.get("target_decl_idx", 0), 255))
+    if is_compact:
+        node_kinds = torch.zeros((B, N_MAX_NODES), dtype=torch.long)
+        node_status = torch.zeros((B, N_MAX_NODES), dtype=torch.long)
+        node_name_emb = torch.zeros((B, N_MAX_NODES, d_model), dtype=torch.float32)
+        lang_ext_feats = torch.zeros((B, N_MAX_NODES, 32), dtype=torch.float32)
+        edge_types = torch.zeros((B, N_MAX_NODES, N_MAX_NODES), dtype=torch.long)
+        node_mask = torch.ones((B, N_MAX_NODES), dtype=torch.bool)
 
-    graph = collate_graph_batch(ckpts, d_model=d_model, project_oop_graphs=proj_graphs)
+        for i, r in enumerate(records):
+            s = seqs[i]
+            t = len(s) - 1
+            if t > 0:
+                input_ids[i, :t] = torch.tensor(s[:-1], dtype=torch.long)
+                target_ids[i, :t] = torch.tensor(s[1:], dtype=torch.long)
+            if "node_kinds" in r:
+                node_kinds[i] = r["node_kinds"].long()
+                node_status[i] = r["node_status"].long()
+                lang_ext_feats[i] = r["lang_ext_feats"].float()
+                node_mask[i] = r["node_mask"]
+                coo = r["edges_coo"].long()
+                if coo.numel() > 0:
+                    edge_types[i, coo[:, 0], coo[:, 1]] = coo[:, 2]
+                aux = r["aux_labels"].tolist()
+                type_targets.append(aux[0])
+                ast_targets.append(aux[1])
+                diag_targets.append(aux[2])
+                ptr_targets.append(min(PROJECT_OOP_SLOTS + aux[4], 255))
+            else:
+                type_targets.append(0)
+                ast_targets.append(0)
+                diag_targets.append(0)
+                ptr_targets.append(PROJECT_OOP_SLOTS)
+
+        graph = {
+            "node_kinds": node_kinds,
+            "node_status": node_status,
+            "node_name_emb": node_name_emb,
+            "lang_ext_feats": lang_ext_feats,
+            "edge_types": edge_types,
+            "node_mask": node_mask,
+        }
+    else:
+        ckpts = []
+        proj_graphs = []
+        for i, r in enumerate(records):
+            s = seqs[i]
+            t = len(s) - 1
+            if t > 0:
+                input_ids[i, :t] = torch.tensor(s[:-1], dtype=torch.long)
+                target_ids[i, :t] = torch.tensor(s[1:], dtype=torch.long)
+            ckpt = r["checkpoints"][0] if r.get("checkpoints") else {"local_tu_graph_t": {}, "aux_labels_t": {}}
+            ckpts.append(ckpt["local_tu_graph_t"])
+            proj_graphs.append(r.get("project_oop_graph"))
+            aux = ckpt.get("aux_labels_t", {})
+            type_targets.append(aux.get("type_category_id", 0))
+            ast_targets.append(aux.get("ast_role_id", 0))
+            diag_targets.append(aux.get("diag_risk_id", 0))
+            ptr_targets.append(min(PROJECT_OOP_SLOTS + aux.get("target_decl_idx", 0), 255))
+
+        graph = collate_graph_batch(ckpts, d_model=d_model, project_oop_graphs=proj_graphs)
+
     return {
         "input_ids": input_ids,
         "target_ids": target_ids,
@@ -308,8 +356,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     sdir = Path(args.shards_dir)
-    train_shards = sorted(sdir.glob("train_shard_*.pt"))
-    val_shards = sorted(sdir.glob("val_shard_*.pt"))
+    train_shards = sorted(sdir.rglob("train_shard_*.pt*"))
+    val_shards = sorted(sdir.rglob("val_shard_*.pt*"))
     res = train_resumable(
         cfg=ModelConfig.v1_small(),
         train_shards=train_shards,

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
 import torch
 from tokenizers import Tokenizer
 from torch.utils.data import IterableDataset
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from shard_io import load_zst_pt  # noqa: E402
 
 
 class StreamingCppDataset(IterableDataset):
@@ -56,11 +60,14 @@ class StreamingCppDataset(IterableDataset):
     def _iter_local_shards(self) -> Iterator[dict[str, Any]]:
         if not self.local_shards_dir or not self.local_shards_dir.exists():
             return
-        for shard_path in sorted(self.local_shards_dir.rglob("*.pt")):
-            records = torch.load(shard_path, map_location="cpu", weights_only=False)
+        for shard_path in sorted(self.local_shards_dir.rglob("*.pt*")):
+            if shard_path.suffix not in (".pt", ".zst"):
+                continue
+            records = load_zst_pt(shard_path)
             for rec in records:
                 if "token_ids" in rec:
-                    yield from self._chunk_ids(rec["token_ids"], f"shard:{shard_path.name}")
+                    tids = rec["token_ids"].tolist() if isinstance(rec["token_ids"], torch.Tensor) else rec["token_ids"]
+                    yield from self._chunk_ids(tids, f"shard:{shard_path.name}")
                 elif "source_code" in rec and rec["source_code"]:
                     ids = self.tokenizer.encode(rec["source_code"]).ids
                     yield from self._chunk_ids(ids, f"shard:{shard_path.name}")
