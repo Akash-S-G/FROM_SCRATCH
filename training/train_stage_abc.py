@@ -356,25 +356,21 @@ def train_resumable(
                 "model_state": model.state_dict(),
                 "optimizer_state": optimizer.state_dict(),
             }
-            ckpt_file = checkpoint_dir / f"stage_{stage}_step_{step:04d}.pt"
             tmp_file = checkpoint_dir / "latest.tmp.pt"
             latest_file = checkpoint_dir / "latest.pt"
-            torch.save(ckpt_payload, ckpt_file)
             torch.save(ckpt_payload, tmp_file)
             tmp_file.replace(latest_file)
-            old_ckpts = sorted(checkpoint_dir.glob(f"stage_{stage}_step_*.pt"))
-            for old in old_ckpts[:-keep_last_k]:
+            for old in checkpoint_dir.glob(f"stage_{stage}_step_*.pt"):
                 old.unlink(missing_ok=True)
             if val_lm is not None and (best_val is None or val_lm < best_val):
                 best_val = val_lm
-                best_ckpt = str(ckpt_file)
+                best_ckpt = str(latest_file)
             (checkpoint_dir / "checkpoint_manifest.json").write_text(
                 json.dumps(
                     {
                         "stage": stage,
                         "last_step": step,
                         "latest_checkpoint": str(latest_file),
-                        "last_step_checkpoint": str(ckpt_file),
                         "best_val_L_LM": best_val,
                         "best_checkpoint": best_ckpt,
                         "log_file": str(log_path),
@@ -384,7 +380,7 @@ def train_resumable(
                 encoding="utf-8",
             )
 
-    return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stage_{stage}_step_{total_steps - 1:04d}.pt")}
+    return {"history": history, "last_checkpoint": str(checkpoint_dir / "latest.pt")}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -25,6 +25,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import torch
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "data_pipeline"))
 sys.path.insert(0, str(ROOT / "tokenizer"))
@@ -222,7 +224,6 @@ def build_pilot_corpus(
     stage_bc_layout: bool = False,
     manifest_out: Path | None = None,
 ) -> dict[str, Any]:
-    import torch  # noqa: F401
     shards_dir.mkdir(parents=True, exist_ok=True)
     blocked = load_benchmark_blocklist_hashes()
     seen_hashes: set[str] = set(blocked)

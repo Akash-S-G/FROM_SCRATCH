@@ -117,21 +117,18 @@ def train_streaming(
                 "model_state": model.state_dict(),
                 "optimizer_state": optimizer.state_dict(),
             }
-            ckpt_file = checkpoint_dir / f"stream_step_{step:05d}.pt"
             tmp_file = checkpoint_dir / "latest.tmp.pt"
             latest_file = checkpoint_dir / "latest.pt"
-            torch.save(payload, ckpt_file)
             torch.save(payload, tmp_file)
             tmp_file.replace(latest_file)
-            old_ckpts = sorted(checkpoint_dir.glob("stream_step_*.pt"))
-            for old in old_ckpts[:-keep_last_k]:
+            for old in checkpoint_dir.glob("stream_step_*.pt"):
                 old.unlink(missing_ok=True)
             (checkpoint_dir / "checkpoint_manifest.json").write_text(
-                json.dumps({"last_step": step, "latest_checkpoint": str(latest_file), "last_step_checkpoint": str(ckpt_file), "log_file": str(log_path)}, indent=2),
+                json.dumps({"last_step": step, "latest_checkpoint": str(latest_file), "log_file": str(log_path)}, indent=2),
                 encoding="utf-8",
             )
 
-    return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stream_step_{max_steps - 1:05d}.pt")}
+    return {"history": history, "last_checkpoint": str(checkpoint_dir / "latest.pt")}
 
 
 def main(argv: list[str] | None = None) -> int:
