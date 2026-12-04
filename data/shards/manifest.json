@@ -1,0 +1,13 @@
+{
+  "total_repos": 6,
+  "train_repos": 5,
+  "val_repos": 1,
+  "vocab_size": 49152,
+  "tokenizer_path": "tokenizer/cpp20_bpe.json",
+  "train_shards": [
+    "data/shards/train_shard_000.pt"
+  ],
+  "val_shards": [
+    "data/shards/val_shard_000.pt"
+  ]
+}

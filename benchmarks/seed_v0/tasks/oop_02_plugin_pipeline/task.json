@@ -1,0 +1,8 @@
+{
+  "id": "oop_02_plugin_pipeline",
+  "category": "oop_architecture",
+  "title": "Plugin-Based Data Processing Pipeline (Factory + Strategy)",
+  "prompt": "Design a multi-file C++20 plugin processing pipeline using IProcessorStage (Strategy) and ProcessorFactory (Factory) with ordered stage execution.",
+  "constraints": ["factory_pattern", "strategy_pattern", "raii_unique_ptr", "asan_clean"],
+  "time_limit_sec": 15
+}

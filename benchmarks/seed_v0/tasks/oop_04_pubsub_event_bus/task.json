@@ -1,0 +1,8 @@
+{
+  "id": "oop_04_pubsub_event_bus",
+  "category": "oop_architecture",
+  "title": "Pub/Sub Event Bus with Typed Subscriptions and RAII Guards",
+  "prompt": "Implement a multi-file C++20 Pub/Sub EventBus with type-erased typed subscriptions and RAII SubscriptionGuard unsubscribing on destruction.",
+  "constraints": ["observer_pattern", "raii_lifetime_guard", "type_safe_dispatch", "asan_clean"],
+  "time_limit_sec": 15
+}

@@ -1,0 +1,66 @@
+{
+  "repos": [
+    {
+      "name": "cpp-httplib",
+      "url": "https://github.com/yhirose/cpp-httplib.git",
+      "commit_sha": "4e6226d7afa686f1d132741cdfc2d618ff287201",
+      "license": "MIT",
+      "excluded_paths": [],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/cpp-httplib"
+    },
+    {
+      "name": "Crow",
+      "url": "https://github.com/CrowCpp/Crow.git",
+      "commit_sha": "889e63399bd7872be76bf87c368126124974e748",
+      "license": "BSD-3-Clause",
+      "excluded_paths": [],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/Crow"
+    },
+    {
+      "name": "json",
+      "url": "https://github.com/nlohmann/json.git",
+      "commit_sha": "322063822f66533bb81ef8e938fd07e5f6394917",
+      "license": "MIT",
+      "excluded_paths": [
+        "tests/thirdparty/imapdl"
+      ],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/json"
+    },
+    {
+      "name": "CLI11",
+      "url": "https://github.com/CLIUtils/CLI11.git",
+      "commit_sha": "e0081476ab5ce61a4efc2d8e7f3196a9cb3f137f",
+      "license": "BSD-3-Clause",
+      "excluded_paths": [],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/CLI11"
+    },
+    {
+      "name": "taskflow",
+      "url": "https://github.com/taskflow/taskflow.git",
+      "commit_sha": "9d9cea031a7f4c8ec97179668c34ee47378e5a99",
+      "license": "MIT",
+      "excluded_paths": [],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/taskflow"
+    },
+    {
+      "name": "Catch2",
+      "url": "https://github.com/catchorg/Catch2.git",
+      "commit_sha": "35d98071b9871d8be82c136e7e4f223be5261ffc",
+      "license": "BSL-1.0",
+      "excluded_paths": [],
+      "retrieval_date": "2026-12-04T16:11:32Z",
+      "local_path": "data/raw_repos/Catch2"
+    }
+  ],
+  "failures": [
+    {
+      "name": "drogon-examples",
+      "error": "Missing CMakeLists.txt"
+    }
+  ]
+}

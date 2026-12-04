@@ -1,0 +1,34 @@
+{
+  "manifest_version": "0.1",
+  "items": [
+    {
+      "record_id": "seed-oop-02-pipeline-cpp",
+      "kind": "single_file",
+      "source_path": "../benchmarks/seed_v0/tasks/oop_02_plugin_pipeline/src/pipeline.cpp",
+      "include_dirs": ["../benchmarks/seed_v0/tasks/oop_02_plugin_pipeline/include"],
+      "task_family": "codebase_engineering",
+      "domain": "oop_architecture",
+      "difficulty": "medium",
+      "prompt": "Implement ProcessorFactory and DataPipeline using Strategy and Factory OOP patterns in C++20.",
+      "constraints": [
+        { "name": "cpp_standard", "value": "c++20", "source": "prompt", "certainty": "explicit" }
+      ],
+      "license": "MIT",
+      "source_name": "seed_v0_reference"
+    },
+    {
+      "record_id": "seed-oop-01-layered-rest-api",
+      "kind": "cmake_project",
+      "project_dir": "../benchmarks/seed_v0/tasks/oop_01_layered_rest_api",
+      "task_family": "codebase_engineering",
+      "domain": "oop_architecture",
+      "difficulty": "medium",
+      "prompt": "Design a layered C++20 REST API service (Router -> Controller -> Service -> IRepository) with CMake and nlohmann_json.",
+      "constraints": [
+        { "name": "cpp_standard", "value": "c++20", "source": "prompt", "certainty": "explicit" }
+      ],
+      "license": "MIT",
+      "source_name": "seed_v0_reference"
+    }
+  ]
+}

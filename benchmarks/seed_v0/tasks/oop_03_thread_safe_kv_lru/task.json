@@ -1,0 +1,8 @@
+{
+  "id": "oop_03_thread_safe_kv_lru",
+  "category": "oop_architecture",
+  "title": "Thread-Safe KV Store with Pluggable IEvictionPolicy (LRU)",
+  "prompt": "Implement a thread-safe C++20 in-memory KV store backed by a pluggable IEvictionPolicy interface and an O(1) LRU policy.",
+  "constraints": ["strategy_interface", "shared_mutex_thread_safety", "o1_lru_eviction", "asan_clean"],
+  "time_limit_sec": 15
+}

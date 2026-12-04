@@ -1,0 +1,8 @@
+{
+  "id": "oop_05_order_account_expected",
+  "category": "oop_architecture",
+  "title": "Domain-Driven Order/Account Service with Expected<T, E> and Mocks",
+  "prompt": "Implement a domain-driven C++20 OrderService with IAccountRepository, Expected<T, DomainError>, balance validation, and mock-based unit tests.",
+  "constraints": ["domain_driven_oop", "expected_error_handling", "mock_unit_tests", "asan_clean"],
+  "time_limit_sec": 15
+}

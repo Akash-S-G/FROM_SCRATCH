@@ -1,0 +1,330 @@
+#!/usr/bin/env python3
+"""Resumable Stage A/B/C trainer for CompilerAwareCodeModel.
+
+Supports:
+- AMP (none / bf16 / fp16)
+- Gradient checkpointing over DecoderBlocks
+- Gradient accumulation
+- AdamW + linear warmup + cosine LR decay
+- Resumable checkpoints (model, optimizer, scheduler, stage, global_step)
+- Validation L_LM and per-layer |gamma| logging
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "model"))
+sys.path.insert(0, str(ROOT / "data_pipeline"))
+
+from architecture import CompilerAwareCodeModel, ModelConfig  # noqa: E402
+from graph_to_tensor import PROJECT_OOP_SLOTS, collate_graph_batch  # noqa: E402
+
+
+def _cosine_lr(step: int, total_steps: int, warmup_steps: int, base_lr: float, min_lr: float = 1e-5) -> float:
+    if step < warmup_steps:
+        return base_lr * float(step + 1) / float(max(1, warmup_steps))
+    progress = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+    progress = min(max(progress, 0.0), 1.0)
+    return min_lr + 0.5 * (base_lr - min_lr) * (1.0 + math.cos(math.pi * progress))
+
+
+def load_shard_batch(shard_paths: list[Path], d_model: int, max_seq_len: int = 128) -> dict[str, Any]:
+    records: list[dict[str, Any]] = []
+    for sp in shard_paths:
+        records.extend(torch.load(sp, map_location="cpu", weights_only=False))
+    if not records:
+        raise ValueError("No records found in shards")
+
+    B = len(records)
+    seqs = [r["token_ids"][: max_seq_len + 1] for r in records]
+    max_t = max(2, max(len(s) for s in seqs) - 1)
+    input_ids = torch.zeros((B, max_t), dtype=torch.long)
+    target_ids = torch.full((B, max_t), -100, dtype=torch.long)
+
+    ckpts = []
+    proj_graphs = []
+    type_targets = []
+    ast_targets = []
+    diag_targets = []
+    ptr_targets = []
+
+    for i, r in enumerate(records):
+        s = seqs[i]
+        t = len(s) - 1
+        if t > 0:
+            input_ids[i, :t] = torch.tensor(s[:-1], dtype=torch.long)
+            target_ids[i, :t] = torch.tensor(s[1:], dtype=torch.long)
+        ckpt = r["checkpoints"][0] if r.get("checkpoints") else {"local_tu_graph_t": {}, "aux_labels_t": {}}
+        ckpts.append(ckpt["local_tu_graph_t"])
+        proj_graphs.append(r.get("project_oop_graph"))
+        aux = ckpt.get("aux_labels_t", {})
+        type_targets.append(aux.get("type_category_id", 0))
+        ast_targets.append(aux.get("ast_role_id", 0))
+        diag_targets.append(aux.get("diag_risk_id", 0))
+        ptr_targets.append(min(PROJECT_OOP_SLOTS + aux.get("target_decl_idx", 0), 255))
+
+    graph = collate_graph_batch(ckpts, d_model=d_model, project_oop_graphs=proj_graphs)
+    return {
+        "input_ids": input_ids,
+        "target_ids": target_ids,
+        "graph": graph,
+        "type_targets": torch.tensor(type_targets, dtype=torch.long),
+        "ast_targets": torch.tensor(ast_targets, dtype=torch.long),
+        "diag_targets": torch.tensor(diag_targets, dtype=torch.long),
+        "ptr_targets": torch.tensor(ptr_targets, dtype=torch.long),
+    }
+
+
+def _forward_with_optional_ckpt(
+    model: CompilerAwareCodeModel,
+    batch: dict[str, Any],
+    use_compiler: bool,
+    use_grad_checkpoint: bool,
+    return_aux: bool,
+) -> dict[str, torch.Tensor]:
+    if not use_grad_checkpoint:
+        if use_compiler:
+            g = batch["graph"]
+            return model(
+                input_ids=batch["input_ids"],
+                node_kinds=g["node_kinds"],
+                node_status=g["node_status"],
+                node_name_emb=g["node_name_emb"],
+                lang_ext_feats=g["lang_ext_feats"],
+                edge_types=g["edge_types"],
+                node_pad_mask=g["node_mask"],
+                return_aux=return_aux,
+            )
+        return model(input_ids=batch["input_ids"], return_aux=return_aux)
+
+    # Manual block-level gradient checkpointing
+    h_code = model.tok_emb(batch["input_ids"])
+    h_intent = model.intent_proj(h_code)
+    if use_compiler:
+        g = batch["graph"]
+        h_compiler = model.ctx_encoder(
+            node_kinds=g["node_kinds"],
+            node_status=g["node_status"],
+            node_name_emb=g["node_name_emb"],
+            lang_ext_feats=g["lang_ext_feats"],
+            edge_types=g["edge_types"],
+            node_pad_mask=g["node_mask"],
+        )
+        sym_in = torch.cat([h_intent, h_compiler], dim=1)
+    else:
+        h_compiler = None
+        sym_in = h_intent
+
+    h_sym, epistemic_logits = model.sym_core(sym_in)
+    h_sym_mem = model.sym_to_mem(h_sym)
+    h_mem = torch.cat([h_sym_mem, h_compiler], dim=1) if h_compiler is not None else h_sym_mem
+
+    for blk in model.blocks:
+        h_code = checkpoint(blk, h_code, h_mem, use_reentrant=False)
+
+    h_final = model.final_norm(h_code)
+    out: dict[str, torch.Tensor] = {
+        "logits": model.lm_head(h_final),
+        "epistemic_logits": epistemic_logits,
+    }
+    if return_aux:
+        out["type_logits"] = model.type_head(h_final)
+        out["ast_role_logits"] = model.ast_role_head(h_final)
+        out["diag_risk_logits"] = model.diag_risk_head(h_final)
+        if h_compiler is not None:
+            out["symbol_pointer_logits"] = torch.matmul(
+                model.ptr_proj(h_final), h_compiler.transpose(-2, -1)
+            )
+    return out
+
+
+def train_resumable(
+    cfg: ModelConfig,
+    train_shards: list[Path],
+    val_shards: list[Path],
+    checkpoint_dir: Path,
+    stage: str = "C",
+    total_steps: int = 10,
+    warmup_steps: int = 2,
+    grad_accum_steps: int = 1,
+    lr: float = 1e-3,
+    amp_dtype: str = "none",
+    grad_checkpoint: bool = False,
+    ctx_dropout_prob: float = 0.25,
+    resume_path: Path | None = None,
+    device: str = "cpu",
+) -> dict[str, Any]:
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    model = CompilerAwareCodeModel(cfg).to(device)
+
+    if stage in ("A", "B"):
+        for name, p in model.named_parameters():
+            if any(
+                k in name
+                for k in (
+                    "ctx_encoder",
+                    "sym_core",
+                    "cross_attn",
+                    "type_head",
+                    "ast_role_head",
+                    "ptr_proj",
+                    "diag_risk_head",
+                    "failure_router_head",
+                )
+            ):
+                p.requires_grad_(False)
+
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.01)
+    start_step = 0
+    if resume_path is not None and resume_path.exists():
+        ckpt = torch.load(resume_path, map_location=device, weights_only=False)
+        model.load_state_dict(ckpt["model_state"])
+        optimizer.load_state_dict(ckpt["optimizer_state"])
+        start_step = int(ckpt["step"]) + 1
+
+    train_batch = load_shard_batch(train_shards, d_model=cfg.d_model, max_seq_len=cfg.max_seq_len)
+    val_batch = load_shard_batch(val_shards, d_model=cfg.d_model, max_seq_len=cfg.max_seq_len) if val_shards else None
+
+    use_amp = amp_dtype in ("bf16", "fp16")
+    torch_dtype = torch.bfloat16 if amp_dtype == "bf16" else torch.float16
+    scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == "fp16" and device.startswith("cuda")))
+
+    history: list[dict[str, Any]] = []
+    for step in range(start_step, total_steps):
+        cur_lr = _cosine_lr(step, total_steps, warmup_steps, lr)
+        for pg in optimizer.param_groups:
+            pg["lr"] = cur_lr
+
+        model.train()
+        optimizer.zero_grad()
+        step_loss = 0.0
+        for _ in range(grad_accum_steps):
+            use_compiler = (stage == "C") and (torch.rand(1).item() >= ctx_dropout_prob)
+            amp_ctx = (
+                torch.autocast(device_type="cpu" if device == "cpu" else "cuda", dtype=torch_dtype)
+                if use_amp
+                else contextlib.nullcontext()
+            )
+            with amp_ctx:
+                out = _forward_with_optional_ckpt(
+                    model, train_batch, use_compiler=use_compiler, use_grad_checkpoint=grad_checkpoint, return_aux=(stage == "C")
+                )
+                l_lm = F.cross_entropy(
+                    out["logits"].view(-1, cfg.vocab_size), train_batch["target_ids"].view(-1), ignore_index=-100
+                )
+                loss = l_lm
+                if stage == "C":
+                    l_type = F.cross_entropy(out["type_logits"][:, -1, :], train_batch["type_targets"])
+                    l_ast = F.cross_entropy(out["ast_role_logits"][:, -1, :], train_batch["ast_targets"])
+                    l_diag = F.cross_entropy(out["diag_risk_logits"][:, -1, :], train_batch["diag_targets"])
+                    loss = l_lm + 0.1 * (l_type + l_ast + l_diag)
+                    if "symbol_pointer_logits" in out:
+                        l_ptr = F.cross_entropy(out["symbol_pointer_logits"][:, -1, :], train_batch["ptr_targets"])
+                        loss = loss + 0.1 * l_ptr
+                loss = loss / float(grad_accum_steps)
+
+            if scaler.is_enabled():
+                scaler.scale(loss).backward()
+            else:
+                loss.backward()
+            step_loss += float(loss.item())
+
+        if scaler.is_enabled():
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            optimizer.step()
+
+        val_lm = None
+        if val_batch is not None:
+            model.eval()
+            with torch.no_grad():
+                v_out = _forward_with_optional_ckpt(
+                    model, val_batch, use_compiler=(stage == "C"), use_grad_checkpoint=False, return_aux=False
+                )
+                val_lm = round(
+                    float(
+                        F.cross_entropy(
+                            v_out["logits"].view(-1, cfg.vocab_size),
+                            val_batch["target_ids"].view(-1),
+                            ignore_index=-100,
+                        ).item()
+                    ),
+                    4,
+                )
+
+        gammas = {
+            f"layer_{idx}": round(float(blk.cross_attn.gamma.abs().item()), 6)
+            for idx, blk in enumerate(model.blocks)
+            if blk.cross_attn is not None
+        }
+        history.append(
+            {
+                "step": step,
+                "stage": stage,
+                "lr": round(cur_lr, 6),
+                "train_loss": round(step_loss, 4),
+                "val_L_LM": val_lm,
+                "abs_gamma": gammas,
+            }
+        )
+
+        ckpt_file = checkpoint_dir / f"stage_{stage}_step_{step:04d}.pt"
+        torch.save(
+            {
+                "step": step,
+                "stage": stage,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+            },
+            ckpt_file,
+        )
+
+    return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stage_{stage}_step_{total_steps - 1:04d}.pt")}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Resumable Stage A/B/C trainer")
+    parser.add_argument("--shards-dir", default="data/shards")
+    parser.add_argument("--checkpoint-dir", default="training/checkpoints")
+    parser.add_argument("--stage", choices=["A", "B", "C"], default="C")
+    parser.add_argument("--steps", type=int, default=10)
+    parser.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none")
+    parser.add_argument("--grad-checkpoint", action="store_true")
+    parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--resume", default=None)
+    args = parser.parse_args(argv)
+
+    sdir = Path(args.shards_dir)
+    train_shards = sorted(sdir.glob("train_shard_*.pt"))
+    val_shards = sorted(sdir.glob("val_shard_*.pt"))
+    res = train_resumable(
+        cfg=ModelConfig.v1_small(),
+        train_shards=train_shards,
+        val_shards=val_shards,
+        checkpoint_dir=Path(args.checkpoint_dir),
+        stage=args.stage,
+        total_steps=args.steps,
+        grad_accum_steps=args.grad_accum,
+        amp_dtype=args.amp,
+        grad_checkpoint=args.grad_checkpoint,
+        resume_path=Path(args.resume) if args.resume else None,
+    )
+    print(json.dumps(res, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

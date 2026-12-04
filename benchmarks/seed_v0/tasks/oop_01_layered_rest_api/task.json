@@ -1,0 +1,8 @@
+{
+  "id": "oop_01_layered_rest_api",
+  "category": "oop_architecture",
+  "title": "Layered C++20 REST API Service (Router -> Controller -> Service -> IRepository)",
+  "prompt": "Design a layered C++20 REST API service with IUserRepository, UserService, UserController, Router, JSON DTOs, and CMakeLists.txt.",
+  "constraints": ["header_first_oop", "dependency_inversion", "nlohmann_json_cmake", "asan_clean"],
+  "time_limit_sec": 45
+}
