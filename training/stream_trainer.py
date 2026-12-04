@@ -46,7 +46,8 @@ def train_streaming(
     lr: float = 1e-3,
     warmup_steps: int = 2,
     amp_dtype: str = "none",
-    save_every: int = 10,
+    save_every: int = 200,
+    keep_last_k: int = 1,
     resume_path: Path | None = None,
     device: str = "auto",
 ) -> dict[str, Any]:
@@ -117,9 +118,14 @@ def train_streaming(
                 "optimizer_state": optimizer.state_dict(),
             }
             ckpt_file = checkpoint_dir / f"stream_step_{step:05d}.pt"
-            torch.save(payload, ckpt_file)
+            tmp_file = checkpoint_dir / "latest.tmp.pt"
             latest_file = checkpoint_dir / "latest.pt"
-            torch.save(payload, latest_file)
+            torch.save(payload, ckpt_file)
+            torch.save(payload, tmp_file)
+            tmp_file.replace(latest_file)
+            old_ckpts = sorted(checkpoint_dir.glob("stream_step_*.pt"))
+            for old in old_ckpts[:-keep_last_k]:
+                old.unlink(missing_ok=True)
             (checkpoint_dir / "checkpoint_manifest.json").write_text(
                 json.dumps({"last_step": step, "latest_checkpoint": str(latest_file), "last_step_checkpoint": str(ckpt_file), "log_file": str(log_path)}, indent=2),
                 encoding="utf-8",
@@ -139,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stream-fineweb", action="store_true")
     parser.add_argument("--stream-starcoder", action="store_true")
     parser.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none")
+    parser.add_argument("--save-every", type=int, default=200)
     parser.add_argument("--resume", default=None)
     args = parser.parse_args(argv)
 
@@ -156,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         max_steps=args.steps,
         batch_size=args.batch_size,
         amp_dtype=args.amp,
+        save_every=args.save_every,
         resume_path=Path(args.resume) if args.resume else None,
     )
     print(json.dumps(res, indent=2))

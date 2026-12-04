@@ -219,6 +219,8 @@ def train_resumable(
     ctx_dropout_prob: float = 0.25,
     init_checkpoint: Path | None = None,
     resume_path: Path | None = None,
+    save_every: int = 100,
+    keep_last_k: int = 1,
     device: str = "auto",
 ) -> dict[str, Any]:
     device = _resolve_device(device)
@@ -347,34 +349,40 @@ def train_resumable(
             lfh.write(json.dumps(row) + "\n")
         print(f"[Stage {stage} | step {step + 1}/{total_steps} | {device}] lr={row['lr']} train_loss={row['train_loss']} val_L_LM={val_lm} |gamma|={gammas}", flush=True)
 
-        ckpt_payload = {
-            "step": step,
-            "stage": stage,
-            "model_state": model.state_dict(),
-            "optimizer_state": optimizer.state_dict(),
-        }
-        ckpt_file = checkpoint_dir / f"stage_{stage}_step_{step:04d}.pt"
-        torch.save(ckpt_payload, ckpt_file)
-        latest_file = checkpoint_dir / "latest.pt"
-        torch.save(ckpt_payload, latest_file)
-        if val_lm is not None and (best_val is None or val_lm < best_val):
-            best_val = val_lm
-            best_ckpt = str(ckpt_file)
-        (checkpoint_dir / "checkpoint_manifest.json").write_text(
-            json.dumps(
-                {
-                    "stage": stage,
-                    "last_step": step,
-                    "latest_checkpoint": str(latest_file),
-                    "last_step_checkpoint": str(ckpt_file),
-                    "best_val_L_LM": best_val,
-                    "best_checkpoint": best_ckpt,
-                    "log_file": str(log_path),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        if (step + 1) % save_every == 0 or step == total_steps - 1:
+            ckpt_payload = {
+                "step": step,
+                "stage": stage,
+                "model_state": model.state_dict(),
+                "optimizer_state": optimizer.state_dict(),
+            }
+            ckpt_file = checkpoint_dir / f"stage_{stage}_step_{step:04d}.pt"
+            tmp_file = checkpoint_dir / "latest.tmp.pt"
+            latest_file = checkpoint_dir / "latest.pt"
+            torch.save(ckpt_payload, ckpt_file)
+            torch.save(ckpt_payload, tmp_file)
+            tmp_file.replace(latest_file)
+            old_ckpts = sorted(checkpoint_dir.glob(f"stage_{stage}_step_*.pt"))
+            for old in old_ckpts[:-keep_last_k]:
+                old.unlink(missing_ok=True)
+            if val_lm is not None and (best_val is None or val_lm < best_val):
+                best_val = val_lm
+                best_ckpt = str(ckpt_file)
+            (checkpoint_dir / "checkpoint_manifest.json").write_text(
+                json.dumps(
+                    {
+                        "stage": stage,
+                        "last_step": step,
+                        "latest_checkpoint": str(latest_file),
+                        "last_step_checkpoint": str(ckpt_file),
+                        "best_val_L_LM": best_val,
+                        "best_checkpoint": best_ckpt,
+                        "log_file": str(log_path),
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
 
     return {"history": history, "last_checkpoint": str(checkpoint_dir / f"stage_{stage}_step_{total_steps - 1:04d}.pt")}
 
