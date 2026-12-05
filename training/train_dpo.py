@@ -149,6 +149,7 @@ def train_dpo(
 
     history: list[dict[str, Any]] = []
     log_path = checkpoint_dir / "train_log.jsonl"
+    log_every = max(1, steps // 20)
     for step in range(start_step, steps):
         model.train()
         optimizer.zero_grad()
@@ -187,7 +188,8 @@ def train_dpo(
         history.append(row)
         with log_path.open("a", encoding="utf-8") as lfh:
             lfh.write(json.dumps(row) + "\n")
-        print(f"[Stage D DPO | step {step + 1}/{steps} | {device}] dpo_loss={row['dpo_loss']} margin={row['reward_margin']}", flush=True)
+        if step == start_step or (step + 1) % log_every == 0 or step == steps - 1:
+            print(f"[Stage D DPO | {step + 1}/{steps} | {device}] loss={row['dpo_loss']} margin={row['reward_margin']}", flush=True)
 
         payload = {
             "step": step,
@@ -234,7 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         init_checkpoint=Path(args.init_checkpoint) if args.init_checkpoint else None,
         resume_path=Path(args.resume) if args.resume else None,
     )
-    print(json.dumps(res, indent=2))
+    last = res["history"][-1] if res["history"] else {}
+    print(f"Done Stage D: {len(res['history'])} steps | last={last} | ckpt={res['last_checkpoint']}")
     return 0
 
 

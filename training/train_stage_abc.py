@@ -277,6 +277,7 @@ def train_resumable(
 
     history: list[dict[str, Any]] = []
     log_path = checkpoint_dir / "train_log.jsonl"
+    log_every = max(1, total_steps // 20)
     best_val: float | None = None
     best_ckpt: str | None = None
 
@@ -373,7 +374,8 @@ def train_resumable(
         history.append(row)
         with log_path.open("a", encoding="utf-8") as lfh:
             lfh.write(json.dumps(row) + "\n")
-        print(f"[Stage {stage} | step {step + 1}/{total_steps} | {device}] lr={row['lr']} train_loss={row['train_loss']} val_L_LM={val_lm} |gamma|={gammas}", flush=True)
+        if step == start_step or (step + 1) % log_every == 0 or step == total_steps - 1:
+            print(f"[Stage {stage} | {step + 1}/{total_steps} | {device}] loss={row['train_loss']} val={val_lm} |gamma|={gammas}", flush=True)
 
         if (step + 1) % save_every == 0 or step == total_steps - 1:
             ckpt_payload = {
@@ -438,7 +440,8 @@ def main(argv: list[str] | None = None) -> int:
         init_checkpoint=Path(args.init_checkpoint) if args.init_checkpoint else None,
         resume_path=Path(args.resume) if args.resume else None,
     )
-    print(json.dumps(res, indent=2))
+    last = res["history"][-1] if res["history"] else {}
+    print(f"Done Stage {args.stage}: {len(res['history'])} steps | last={last} | ckpt={res['last_checkpoint']}")
     return 0
 
 

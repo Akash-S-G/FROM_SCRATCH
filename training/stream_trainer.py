@@ -71,6 +71,7 @@ def train_streaming(
 
     history: list[dict[str, Any]] = []
     log_path = checkpoint_dir / "train_log.jsonl"
+    log_every = max(1, max_steps // 20)
     for step in range(start_step, max_steps):
         cur_lr = _cosine_lr(step, max_steps, warmup_steps, lr)
         for pg in optimizer.param_groups:
@@ -109,7 +110,8 @@ def train_streaming(
         history.append(row)
         with log_path.open("a", encoding="utf-8") as lfh:
             lfh.write(json.dumps(row) + "\n")
-        print(f"[Stream | step {step + 1}/{max_steps} | {device}] lr={row['lr']} loss={row['loss']} sources={row['sources']}", flush=True)
+        if step == start_step or (step + 1) % log_every == 0 or step == max_steps - 1:
+            print(f"[Stream | {step + 1}/{max_steps} | {device}] loss={row['loss']}", flush=True)
 
         if (step + 1) % save_every == 0 or step == max_steps - 1:
             payload = {
@@ -163,7 +165,8 @@ def main(argv: list[str] | None = None) -> int:
         save_every=args.save_every,
         resume_path=Path(args.resume) if args.resume else None,
     )
-    print(json.dumps(res, indent=2))
+    last = res["history"][-1] if res["history"] else {}
+    print(f"Done: {len(res['history'])} steps | last={last} | ckpt={res['last_checkpoint']}")
     return 0
 
 

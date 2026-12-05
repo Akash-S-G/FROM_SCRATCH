@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+import gc
 import hashlib
 import json
 import shutil
@@ -190,7 +191,7 @@ def _process_repo_to_streams(
             oop_records.append(compact_trace_record(st) if compact else st)
         if with_gather:
             gather_records.extend(generate_gather_traces_for_project(sp, tokenizer=tok))
-        if with_repair_pairs:
+        if with_repair_pairs and len(list(sp.rglob("*.cpp"))) <= 12:
             for rp in generate_repair_pairs_for_project(sp):
                 if repair_out_fh is not None:
                     repair_out_fh.write(json.dumps(rp) + "\n")
@@ -209,6 +210,45 @@ def _process_repo_to_streams(
     return oop_records, gather_records, repair_records
 
 
+class _StreamingShardWriter:
+    """Incrementally flushes records to compressed shards to bound RAM usage."""
+
+    def __init__(self, target_dir: Path, prefix: str, ext: str, shard_size: int) -> None:
+        self.target_dir = target_dir
+        self.prefix = prefix
+        self.ext = ext
+        self.shard_size = max(1, shard_size)
+        self.buf: list[dict[str, Any]] = []
+        self.paths: list[str] = []
+        self.total_bytes = 0
+        self.total_tokens = 0
+        self.total_records = 0
+        self.shard_idx = 0
+
+    def add(self, records: list[dict[str, Any]]) -> None:
+        if not records:
+            return
+        self.buf.extend(records)
+        while len(self.buf) >= self.shard_size:
+            self._write_chunk(self.buf[: self.shard_size])
+            self.buf = self.buf[self.shard_size :]
+
+    def _write_chunk(self, chunk: list[dict[str, Any]]) -> None:
+        self.target_dir.mkdir(parents=True, exist_ok=True)
+        out_p = self.target_dir / f"{self.prefix}_shard_{self.shard_idx:03d}{self.ext}"
+        self.total_bytes += save_zst_pt(chunk, out_p)
+        self.total_tokens += sum(len(r["token_ids"]) for r in chunk)
+        self.total_records += len(chunk)
+        self.paths.append(str(out_p))
+        self.shard_idx += 1
+
+    def flush(self) -> tuple[list[str], int, int, int]:
+        if self.buf:
+            self._write_chunk(self.buf)
+            self.buf = []
+        return self.paths, self.total_bytes, self.total_tokens, self.total_records
+
+
 def build_pilot_corpus(
     repos_dir: Path,
     shards_dir: Path,
@@ -223,6 +263,7 @@ def build_pilot_corpus(
     with_repair_pairs: bool = False,
     stage_bc_layout: bool = False,
     manifest_out: Path | None = None,
+    max_repair_repos: int = 4,
 ) -> dict[str, Any]:
     shards_dir.mkdir(parents=True, exist_ok=True)
     blocked = load_benchmark_blocklist_hashes()
@@ -231,14 +272,18 @@ def build_pilot_corpus(
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     provenance_repos: list[dict[str, Any]] = []
 
-    train_oop: list[dict[str, Any]] = []
-    val_oop: list[dict[str, Any]] = []
-    train_gather: list[dict[str, Any]] = []
-    val_gather: list[dict[str, Any]] = []
-    train_repair: list[dict[str, Any]] = []
-    val_repair: list[dict[str, Any]] = []
+    oop_dir = (shards_dir / "stage_bc_oop") if stage_bc_layout else shards_dir
+    rep_dir = (shards_dir / "stage_bc_repair") if stage_bc_layout else shards_dir
+    train_oop_w = _StreamingShardWriter(oop_dir, "train", ext, shard_size)
+    val_oop_w = _StreamingShardWriter(oop_dir, "val", ext, shard_size)
+    train_gath_w = _StreamingShardWriter(oop_dir, "gather_train", ext, shard_size)
+    val_gath_w = _StreamingShardWriter(oop_dir, "gather_val", ext, shard_size)
+    train_rep_w = _StreamingShardWriter(rep_dir, "train", ext, shard_size)
+    val_rep_w = _StreamingShardWriter(rep_dir, "val", ext, shard_size)
+
     max_sp = 4 if stage_bc_layout else 2
     max_st = 4 if stage_bc_layout else 2
+    repair_repos_used = 0
 
     if purge_raw and do_clone:
         entries = [e for e in CANDIDATE_REPOS[:max_repos] if audit_license(e["license"]).allowed]
@@ -261,7 +306,7 @@ def build_pilot_corpus(
 
         repair_path = shards_dir / "repair_pairs.jsonl"
         with repair_path.open("w", encoding="utf-8") as rfh:
-            for entry in entries:
+            for idx, entry in enumerate(entries, start=1):
                 with tempfile.TemporaryDirectory(prefix=f"purge_{entry['name']}_") as tmp:
                     tdir = Path(tmp) / entry["name"]
                     proc = subprocess.run(
@@ -280,18 +325,28 @@ def build_pilot_corpus(
                         continue
                     sha_proc = subprocess.run(["git", "-C", str(tdir), "rev-parse", "HEAD"], stdout=subprocess.PIPE, text=True)
                     sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else "unknown"
+                    run_repair = with_repair_pairs and repair_repos_used < max_repair_repos
                     oop_recs, gath_recs, rep_recs = _process_repo_to_streams(
-                        tdir, tok, compact, with_gather, with_repair_pairs, rfh, max_subprojects=max_sp, max_subtraces=max_st
+                        tdir, tok, compact, with_gather, run_repair, rfh, max_subprojects=max_sp, max_subtraces=max_st
                     )
+                    if rep_recs:
+                        repair_repos_used += 1
                     split_tag = "val" if entry["name"] in val_names else "train"
                     if split_tag == "val":
-                        val_oop.extend(oop_recs)
-                        val_gather.extend(gath_recs)
-                        val_repair.extend(rep_recs)
+                        val_oop_w.add(oop_recs)
+                        val_gath_w.add(gath_recs)
+                        val_rep_w.add(rep_recs)
                     else:
-                        train_oop.extend(oop_recs)
-                        train_gather.extend(gath_recs)
-                        train_repair.extend(rep_recs)
+                        train_oop_w.add(oop_recs)
+                        train_gath_w.add(gath_recs)
+                        train_rep_w.add(rep_recs)
+                    print(
+                        f"[build_corpus] {idx}/{len(entries)} {entry['name']} ({split_tag}): "
+                        f"oop={len(oop_recs)} gather={len(gath_recs)} repair={len(rep_recs)}",
+                        flush=True,
+                    )
+                    del oop_recs, gath_recs, rep_recs
+                    gc.collect()
                     provenance_repos.append(
                         {
                             "name": entry["name"],
@@ -324,51 +379,46 @@ def build_pilot_corpus(
             )
 
         for rp in train_repos:
-            o, g, r = _process_repo_to_streams(rp, tok, compact, with_gather, with_repair_pairs, max_subprojects=max_sp, max_subtraces=max_st)
-            train_oop.extend(o)
-            train_gather.extend(g)
-            train_repair.extend(r)
+            run_repair = with_repair_pairs and repair_repos_used < max_repair_repos
+            o, g, r = _process_repo_to_streams(rp, tok, compact, with_gather, run_repair, max_subprojects=max_sp, max_subtraces=max_st)
+            if r:
+                repair_repos_used += 1
+            train_oop_w.add(o)
+            train_gath_w.add(g)
+            train_rep_w.add(r)
+            del o, g, r
+            gc.collect()
             provenance_repos.append({"name": rp.name, "split": "train", "retrieval_date": now_iso})
         for rp in val_repos:
-            o, g, r = _process_repo_to_streams(rp, tok, compact, with_gather, with_repair_pairs, max_subprojects=max_sp, max_subtraces=max_st)
-            val_oop.extend(o)
-            val_gather.extend(g)
-            val_repair.extend(r)
+            run_repair = with_repair_pairs and repair_repos_used < max_repair_repos
+            o, g, r = _process_repo_to_streams(rp, tok, compact, with_gather, run_repair, max_subprojects=max_sp, max_subtraces=max_st)
+            if r:
+                repair_repos_used += 1
+            val_oop_w.add(o)
+            val_gath_w.add(g)
+            val_rep_w.add(r)
+            del o, g, r
+            gc.collect()
             provenance_repos.append({"name": rp.name, "split": "val", "retrieval_date": now_iso})
         if purge_raw and repos_dir.exists():
             shutil.rmtree(repos_dir, ignore_errors=True)
         train_repos_n = len(train_repos)
         val_repos_n = len(val_repos)
 
-    def _write_shards(target_dir: Path, prefix: str, recs: list[dict[str, Any]]) -> tuple[list[str], int, int]:
-        target_dir.mkdir(parents=True, exist_ok=True)
-        paths: list[str] = []
-        total_bytes = 0
-        total_tokens = 0
-        for i in range(0, len(recs), shard_size):
-            chunk = recs[i : i + shard_size]
-            out_p = target_dir / f"{prefix}_shard_{i // shard_size:03d}{ext}"
-            total_bytes += save_zst_pt(chunk, out_p)
-            total_tokens += sum(len(r["token_ids"]) for r in chunk)
-            paths.append(str(out_p))
-        return paths, total_bytes, total_tokens
-
-    oop_dir = (shards_dir / "stage_bc_oop") if stage_bc_layout else shards_dir
-    rep_dir = (shards_dir / "stage_bc_repair") if stage_bc_layout else shards_dir
-    train_shards, train_bytes, train_tokens = _write_shards(oop_dir, "train", train_oop)
-    val_shards, val_bytes, val_tokens = _write_shards(oop_dir, "val", val_oop)
-    g_train_shards, g_train_bytes, g_train_tokens = _write_shards(oop_dir, "gather_train", train_gather)
-    g_val_shards, g_val_bytes, g_val_tokens = _write_shards(oop_dir, "gather_val", val_gather)
-    r_train_shards, r_train_bytes, r_train_tokens = _write_shards(rep_dir, "train", train_repair)
-    r_val_shards, r_val_bytes, r_val_tokens = _write_shards(rep_dir, "val", val_repair)
+    train_shards, train_bytes, train_tokens, train_records_n = train_oop_w.flush()
+    val_shards, val_bytes, val_tokens, val_records_n = val_oop_w.flush()
+    g_train_shards, g_train_bytes, g_train_tokens, _ = train_gath_w.flush()
+    g_val_shards, g_val_bytes, g_val_tokens, _ = val_gath_w.flush()
+    r_train_shards, r_train_bytes, r_train_tokens, _ = train_rep_w.flush()
+    r_val_shards, r_val_bytes, r_val_tokens, _ = val_rep_w.flush()
 
     summary = {
         "compact": compact,
         "total_repos": train_repos_n + val_repos_n,
         "train_repos": train_repos_n,
         "val_repos": val_repos_n,
-        "train_records": len(train_oop),
-        "val_records": len(val_oop),
+        "train_records": train_records_n,
+        "val_records": val_records_n,
         "train_tokens": train_tokens,
         "val_tokens": val_tokens,
         "train_bytes": train_bytes,
@@ -426,7 +476,13 @@ def main(argv: list[str] | None = None) -> int:
         stage_bc_layout=args.stage_bc_layout,
         manifest_out=Path(args.manifest_out),
     )
-    print(json.dumps({k: v for k, v in summary.items() if k != "repos"}, indent=2))
+    print(
+        f"[build_corpus] done: repos={summary['total_repos']} "
+        f"(train={summary['train_repos']}, val={summary['val_repos']}), "
+        f"train_tokens={summary['train_tokens']}, val_tokens={summary['val_tokens']}, "
+        f"gather_tokens={summary['gather_train_tokens'] + summary['gather_val_tokens']}, "
+        f"repair_tokens={summary['repair_train_tokens'] + summary['repair_val_tokens']}"
+    )
     return 0
 
 

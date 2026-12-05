@@ -341,7 +341,8 @@ def main(argv: list[str] | None = None) -> int:
             amp_dtype=args.amp,
             resume_path=Path(args.resume) if args.resume else None,
         )
-    print(json.dumps(res, indent=2))
+    last = res["history"][-1] if res["history"] else {}
+    print(f"Done Grafted Stage {args.stage}: {len(res['history'])} steps | last={last} | ckpt={res['last_checkpoint']}")
     return 0
 
 
