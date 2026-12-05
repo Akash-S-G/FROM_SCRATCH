@@ -21,8 +21,34 @@ VALID_SYNTHETIC_TYPES = frozenset({"reverse_oop", "dpo_pairs", "clarify", "refac
 MAX_NON_CODE_TOKENS = 80
 
 
+def _to_str(val: Any) -> str:
+    if isinstance(val, str):
+        return val
+    if isinstance(val, list):
+        return "\n".join(str(m.get("content", m)) if isinstance(m, dict) else str(m) for m in val)
+    return "" if val is None else str(val)
+
+
+def _infer_synthetic_type(item: dict[str, Any], path: Path) -> str:
+    explicit = item.get("synthetic_type", item.get("task_family", ""))
+    if explicit:
+        return str(explicit)
+    if item.get("chosen") and item.get("rejected"):
+        return "dpo_pairs"
+    low = str(path).lower()
+    if "dpo" in low:
+        return "dpo_pairs"
+    if "refactor" in low:
+        return "refactor"
+    if "gather" in low or "clarify" in low:
+        return "clarify"
+    if "oop" in low or "arch" in low:
+        return "reverse_oop"
+    return ""
+
+
 def _exceeds_verbosity_cap(item: dict[str, Any], max_tokens: int = MAX_NON_CODE_TOKENS) -> bool:
-    for field in ("prompt", "output", "chosen", "rejected", "domain_model", "oop_arch"):
+    for field in ("prompt", "domain_model", "oop_arch"):
         val = item.get(field)
         if isinstance(val, str) and len(val.split()) > max_tokens:
             return True
@@ -43,22 +69,32 @@ def import_synthetic_jsonl(
             if not raw_line.strip():
                 continue
             item = json.loads(raw_line)
-            rec_id = item.get("record_id", f"{jp.stem}-{line_no}")
-            syn_type = item.get("synthetic_type", item.get("task_family", ""))
+            rec_id = item.get("record_id", f"{jp.parent.name}-{line_no}")
+            syn_type = _infer_synthetic_type(item, jp)
+
+            prompt_txt = _to_str(item.get("prompt") or item.get("instruction") or item.get("input") or item.get("question") or "")
+            output_txt = _to_str(item.get("output") or item.get("response") or item.get("completion") or item.get("answer") or "")
+            chosen_txt = _to_str(item.get("chosen"))
+            rejected_txt = _to_str(item.get("rejected"))
 
             if syn_type not in VALID_SYNTHETIC_TYPES:
                 rejected.append({"record_id": rec_id, "reason": f"Unknown synthetic_type: {syn_type!r}"})
                 continue
-            if _exceeds_verbosity_cap(item):
+            if _exceeds_verbosity_cap({"prompt": prompt_txt, **item}):
                 rejected.append({"record_id": rec_id, "reason": f"Non-code block exceeds {MAX_NON_CODE_TOKENS} token cap"})
                 continue
 
             if syn_type == "dpo_pairs":
-                if not item.get("chosen") or not item.get("rejected"):
+                if not chosen_txt or not rejected_txt:
                     rejected.append({"record_id": rec_id, "reason": "DPO pair missing chosen/rejected"})
                     continue
             elif syn_type == "clarify":
-                has_unknown = bool(item.get("unknowns")) or "<|UNKNOWN|>" in str(item.get("output", ""))
+                has_unknown = (
+                    bool(item.get("unknowns"))
+                    or "<|UNKNOWN|>" in output_txt
+                    or "<|gather|>" in output_txt
+                    or "<|clarify|>" in output_txt
+                )
                 if not has_unknown:
                     rejected.append({"record_id": rec_id, "reason": "Clarify record missing explicit unknowns/<|UNKNOWN|>"})
                     continue
@@ -75,13 +111,13 @@ def import_synthetic_jsonl(
                 record_id=rec_id,
                 task_family=syn_type,
                 difficulty=item.get("difficulty", "medium"),
-                prompt=item.get("prompt", ""),
+                prompt=prompt_txt,
                 requirements=item.get("requirements", []),
                 constraints=item.get("constraints", []),
-                source_code=src,
+                source_code=src or output_txt,
                 verification=verification,
-                labels=item.get("labels", {"chosen": item.get("chosen"), "rejected": item.get("rejected")}),
-                provenance={"source": "synthetic_verified", "origin_file": jp.name},
+                labels=item.get("labels", {"chosen": chosen_txt, "rejected": rejected_txt}),
+                provenance={"source": "synthetic_verified", "origin_file": str(jp.parent.name + "/" + jp.name)},
                 quality_status="mechanically_validated" if src else "verified_schema",
             )
             record["unknowns"] = item.get("unknowns", [])

@@ -204,6 +204,18 @@ def _resolve_device(device: str) -> str:
     return device
 
 
+def _slice_and_move_batch(batch: dict[str, Any], indices: torch.Tensor, device: str) -> dict[str, Any]:
+    return {
+        "input_ids": batch["input_ids"][indices].to(device),
+        "target_ids": batch["target_ids"][indices].to(device),
+        "graph": {k: v[indices].to(device) for k, v in batch["graph"].items()},
+        "type_targets": batch["type_targets"][indices].to(device),
+        "ast_targets": batch["ast_targets"][indices].to(device),
+        "diag_targets": batch["diag_targets"][indices].to(device),
+        "ptr_targets": batch["ptr_targets"][indices].to(device),
+    }
+
+
 def train_resumable(
     cfg: ModelConfig,
     train_shards: list[Path],
@@ -221,6 +233,7 @@ def train_resumable(
     resume_path: Path | None = None,
     save_every: int = 100,
     keep_last_k: int = 1,
+    micro_batch_size: int = 2,
     device: str = "auto",
 ) -> dict[str, Any]:
     device = _resolve_device(device)
@@ -275,7 +288,11 @@ def train_resumable(
         model.train()
         optimizer.zero_grad()
         step_loss = 0.0
+        n_train = train_batch["input_ids"].size(0)
+        mb = min(micro_batch_size, n_train)
         for _ in range(grad_accum_steps):
+            idx = torch.randint(0, n_train, (mb,))
+            sub = _slice_and_move_batch(train_batch, idx, device)
             use_compiler = (stage == "C") and (torch.rand(1).item() >= ctx_dropout_prob)
             amp_ctx = (
                 torch.autocast(device_type="cpu" if device == "cpu" else "cuda", dtype=torch_dtype)
@@ -284,19 +301,19 @@ def train_resumable(
             )
             with amp_ctx:
                 out = _forward_with_optional_ckpt(
-                    model, train_batch, use_compiler=use_compiler, use_grad_checkpoint=grad_checkpoint, return_aux=(stage == "C")
+                    model, sub, use_compiler=use_compiler, use_grad_checkpoint=grad_checkpoint, return_aux=(stage == "C")
                 )
                 l_lm = F.cross_entropy(
-                    out["logits"].view(-1, cfg.vocab_size), train_batch["target_ids"].view(-1), ignore_index=-100
+                    out["logits"].view(-1, cfg.vocab_size), sub["target_ids"].view(-1), ignore_index=-100
                 )
                 loss = l_lm
                 if stage == "C":
-                    l_type = F.cross_entropy(out["type_logits"][:, -1, :], train_batch["type_targets"])
-                    l_ast = F.cross_entropy(out["ast_role_logits"][:, -1, :], train_batch["ast_targets"])
-                    l_diag = F.cross_entropy(out["diag_risk_logits"][:, -1, :], train_batch["diag_targets"])
+                    l_type = F.cross_entropy(out["type_logits"][:, -1, :], sub["type_targets"])
+                    l_ast = F.cross_entropy(out["ast_role_logits"][:, -1, :], sub["ast_targets"])
+                    l_diag = F.cross_entropy(out["diag_risk_logits"][:, -1, :], sub["diag_targets"])
                     loss = l_lm + 0.1 * (l_type + l_ast + l_diag)
                     if "symbol_pointer_logits" in out:
-                        l_ptr = F.cross_entropy(out["symbol_pointer_logits"][:, -1, :], train_batch["ptr_targets"])
+                        l_ptr = F.cross_entropy(out["symbol_pointer_logits"][:, -1, :], sub["ptr_targets"])
                         loss = loss + 0.1 * l_ptr
                 loss = loss / float(grad_accum_steps)
 
@@ -316,19 +333,28 @@ def train_resumable(
         if val_batch is not None:
             model.eval()
             with torch.no_grad():
-                v_out = _forward_with_optional_ckpt(
-                    model, val_batch, use_compiler=(stage == "C"), use_grad_checkpoint=False, return_aux=False
+                n_val = val_batch["input_ids"].size(0)
+                v_idx = torch.arange(0, min(micro_batch_size, n_val))
+                v_sub = _slice_and_move_batch(val_batch, v_idx, device)
+                v_amp = (
+                    torch.autocast(device_type="cpu" if device == "cpu" else "cuda", dtype=torch_dtype)
+                    if use_amp
+                    else contextlib.nullcontext()
                 )
-                val_lm = round(
-                    float(
-                        F.cross_entropy(
-                            v_out["logits"].view(-1, cfg.vocab_size),
-                            val_batch["target_ids"].view(-1),
-                            ignore_index=-100,
-                        ).item()
-                    ),
-                    4,
-                )
+                with v_amp:
+                    v_out = _forward_with_optional_ckpt(
+                        model, v_sub, use_compiler=(stage == "C"), use_grad_checkpoint=False, return_aux=False
+                    )
+                    val_lm = round(
+                        float(
+                            F.cross_entropy(
+                                v_out["logits"].view(-1, cfg.vocab_size),
+                                v_sub["target_ids"].view(-1),
+                                ignore_index=-100,
+                            ).item()
+                        ),
+                        4,
+                    )
 
         gammas = {
             f"layer_{idx}": round(float(blk.cross_attn.gamma.abs().item()), 6)
