@@ -234,14 +234,18 @@ def train_resumable(
     save_every: int = 100,
     keep_last_k: int = 1,
     micro_batch_size: int = 2,
+    seq_len: int | None = None,
     device: str = "auto",
 ) -> dict[str, Any]:
     device = _resolve_device(device)
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
     model = CompilerAwareCodeModel(cfg).to(device)
     if init_checkpoint is not None and init_checkpoint.exists():
-        ickpt = torch.load(init_checkpoint, map_location=device, weights_only=False)
+        ickpt = torch.load(init_checkpoint, map_location="cpu", weights_only=False)
         model.load_state_dict(ickpt["model_state"])
+        del ickpt
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
 
     if stage in ("A", "B"):
         for name, p in model.named_parameters():
@@ -263,13 +267,17 @@ def train_resumable(
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=lr, weight_decay=0.01)
     start_step = 0
     if resume_path is not None and resume_path.exists():
-        ckpt = torch.load(resume_path, map_location=device, weights_only=False)
+        ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
         model.load_state_dict(ckpt["model_state"])
         optimizer.load_state_dict(ckpt["optimizer_state"])
         start_step = int(ckpt["step"]) + 1
+        del ckpt
+        if device.startswith("cuda"):
+            torch.cuda.empty_cache()
 
-    train_batch = load_shard_batch(train_shards, d_model=cfg.d_model, max_seq_len=cfg.max_seq_len)
-    val_batch = load_shard_batch(val_shards, d_model=cfg.d_model, max_seq_len=cfg.max_seq_len) if val_shards else None
+    effective_seq_len = min(cfg.max_seq_len, seq_len) if seq_len is not None else cfg.max_seq_len
+    train_batch = load_shard_batch(train_shards, d_model=cfg.d_model, max_seq_len=effective_seq_len)
+    val_batch = load_shard_batch(val_shards, d_model=cfg.d_model, max_seq_len=effective_seq_len) if val_shards else None
 
     use_amp = amp_dtype in ("bf16", "fp16")
     torch_dtype = torch.bfloat16 if amp_dtype == "bf16" else torch.float16
@@ -323,6 +331,7 @@ def train_resumable(
             else:
                 loss.backward()
             step_loss += float(loss.item())
+            del out, sub, loss, l_lm
 
         if scaler.is_enabled():
             scaler.step(optimizer)
@@ -356,6 +365,7 @@ def train_resumable(
                         ),
                         4,
                     )
+                del v_out, v_sub
 
         gammas = {
             f"layer_{idx}": round(float(blk.cross_attn.gamma.abs().item()), 6)
@@ -420,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--amp", choices=["none", "bf16", "fp16"], default="none")
     parser.add_argument("--grad-checkpoint", action="store_true")
     parser.add_argument("--grad-accum", type=int, default=1)
+    parser.add_argument("--seq-len", type=int, default=512)
+    parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--init-checkpoint", default=None)
     parser.add_argument("--resume", default=None)
     args = parser.parse_args(argv)
@@ -437,6 +449,8 @@ def main(argv: list[str] | None = None) -> int:
         grad_accum_steps=args.grad_accum,
         amp_dtype=args.amp,
         grad_checkpoint=args.grad_checkpoint,
+        micro_batch_size=args.batch_size,
+        seq_len=args.seq_len,
         init_checkpoint=Path(args.init_checkpoint) if args.init_checkpoint else None,
         resume_path=Path(args.resume) if args.resume else None,
     )

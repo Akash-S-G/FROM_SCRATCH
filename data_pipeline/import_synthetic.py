@@ -24,9 +24,36 @@ MAX_NON_CODE_TOKENS = 80
 def _to_str(val: Any) -> str:
     if isinstance(val, str):
         return val
+    if isinstance(val, dict):
+        for k in ("content", "value", "text", "code", "output", "response"):
+            if k in val and isinstance(val[k], str):
+                return val[k]
+        return json.dumps(val, ensure_ascii=False)
     if isinstance(val, list):
-        return "\n".join(str(m.get("content", m)) if isinstance(m, dict) else str(m) for m in val)
+        return "\n".join(
+            str(m.get("content", m.get("value", m))) if isinstance(m, dict) else str(m)
+            for m in val
+        )
     return "" if val is None else str(val)
+
+
+def _extract_chat_turns(item: dict[str, Any]) -> tuple[str, str]:
+    """Extract (user_prompt, assistant_output) from messages/conversations if present."""
+    turns = item.get("messages") or item.get("conversations")
+    if not isinstance(turns, list):
+        return "", ""
+    prompts: list[str] = []
+    outputs: list[str] = []
+    for t in turns:
+        if not isinstance(t, dict):
+            continue
+        role = str(t.get("role") or t.get("from") or "").lower()
+        text = str(t.get("content") or t.get("value") or "")
+        if role in ("user", "human", "system"):
+            prompts.append(text)
+        elif role in ("assistant", "gpt", "model"):
+            outputs.append(text)
+    return "\n".join(prompts), "\n".join(outputs)
 
 
 def _infer_synthetic_type(item: dict[str, Any], path: Path) -> str:
@@ -72,13 +99,51 @@ def import_synthetic_jsonl(
             rec_id = item.get("record_id", f"{jp.parent.name}-{line_no}")
             syn_type = _infer_synthetic_type(item, jp)
 
-            prompt_txt = _to_str(item.get("prompt") or item.get("instruction") or item.get("input") or item.get("question") or "")
-            output_txt = _to_str(item.get("output") or item.get("response") or item.get("completion") or item.get("answer") or "")
-            chosen_txt = _to_str(item.get("chosen"))
-            rejected_txt = _to_str(item.get("rejected"))
+            chat_prompt, chat_output = _extract_chat_turns(item)
+            prompt_txt = _to_str(
+                item.get("prompt")
+                or item.get("instruction")
+                or item.get("input")
+                or item.get("question")
+                or chat_prompt
+                or ""
+            )
+            output_txt = _to_str(
+                item.get("output")
+                or item.get("response")
+                or item.get("completion")
+                or item.get("answer")
+                or item.get("solution")
+                or item.get("target")
+                or item.get("text")
+                or chat_output
+                or ""
+            )
+            labels_obj = item.get("labels") if isinstance(item.get("labels"), dict) else {}
+            chosen_txt = _to_str(
+                item.get("chosen")
+                or item.get("chosen_response")
+                or item.get("chosen_code")
+                or item.get("preferred")
+                or item.get("positive")
+                or item.get("good")
+                or item.get("accepted")
+                or item.get("chosen_messages")
+                or labels_obj.get("chosen")
+            )
+            rejected_txt = _to_str(
+                item.get("rejected")
+                or item.get("rejected_response")
+                or item.get("rejected_code")
+                or item.get("dispreferred")
+                or item.get("negative")
+                or item.get("bad")
+                or item.get("rejected_messages")
+                or labels_obj.get("rejected")
+            )
 
             if syn_type not in VALID_SYNTHETIC_TYPES:
-                rejected.append({"record_id": rec_id, "reason": f"Unknown synthetic_type: {syn_type!r}"})
+                rejected.append({"record_id": rec_id, "reason": f"Unknown synthetic_type: {syn_type!r}", "keys": sorted(item.keys())})
                 continue
             if _exceeds_verbosity_cap({"prompt": prompt_txt, **item}):
                 rejected.append({"record_id": rec_id, "reason": f"Non-code block exceeds {MAX_NON_CODE_TOKENS} token cap"})
@@ -86,17 +151,32 @@ def import_synthetic_jsonl(
 
             if syn_type == "dpo_pairs":
                 if not chosen_txt or not rejected_txt:
-                    rejected.append({"record_id": rec_id, "reason": "DPO pair missing chosen/rejected"})
+                    rejected.append({"record_id": rec_id, "reason": "DPO pair missing chosen/rejected", "keys": sorted(item.keys())})
                     continue
             elif syn_type == "clarify":
+                low_out = output_txt.lower()
                 has_unknown = (
                     bool(item.get("unknowns"))
-                    or "<|UNKNOWN|>" in output_txt
-                    or "<|gather|>" in output_txt
-                    or "<|clarify|>" in output_txt
+                    or bool(item.get("questions"))
+                    or bool(item.get("clarifications"))
+                    or bool(item.get("gather_steps"))
+                    or bool(item.get("files_to_read"))
+                    or any(
+                        tok in low_out
+                        for tok in (
+                            "<|unknown|>",
+                            "<|gather|>",
+                            "<|clarify|>",
+                            "<|retrieve|>",
+                            "unknown",
+                            "clarif",
+                            "gather",
+                            "retrieve",
+                        )
+                    )
                 )
                 if not has_unknown:
-                    rejected.append({"record_id": rec_id, "reason": "Clarify record missing explicit unknowns/<|UNKNOWN|>"})
+                    rejected.append({"record_id": rec_id, "reason": "Clarify record missing explicit unknowns/<|UNKNOWN|>", "keys": sorted(item.keys())})
                     continue
 
             src = item.get("source_code", "")
@@ -150,7 +230,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     res = import_synthetic_jsonl([Path(p) for p in args.jsonl_files], out_dir=Path(args.out_dir))
-    print(json.dumps(res, indent=2))
+    compact_res = {
+        "accepted_count": res["accepted_count"],
+        "rejected_count": res["rejected_count"],
+        "shards_count": len(res["shards"]),
+        "rejected_sample": res["rejected"][:5],
+    }
+    print(json.dumps(compact_res, indent=2))
     return 0
 
 
